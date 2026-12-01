@@ -84,9 +84,10 @@ const waitFor = async (cond, ms = 2000) => {
 
 const tmp = mkdtempSync(join(tmpdir(), 'garmin-bot-test-'));
 const MANAGER = 900000001;
+const MANAGER_2 = 900000002;
 Object.assign(process.env, {
   BOT_TOKEN: '123456:TEST',
-  MANAGER_CHAT_ID: String(MANAGER),
+  MANAGER_CHAT_ID: `${MANAGER}, ${MANAGER_2}`,
   AI_API_KEY: 'test',
   AI_BASE_URL: `http://127.0.0.1:${ai.address().port}`,
   AI_MODEL: 'fake',
@@ -103,6 +104,8 @@ const { getSession } = await import('../src/session.js');
 const { extractCustomerId } = await import('../src/relay.js');
 const { normalizePhone } = await import('../src/phone.js');
 const { parseStartPayload } = await import('../src/deeplink.js');
+const { parseChatIds } = await import('../src/config.js');
+const { pendingForCommandCenter } = await import('../src/leads/commandCenter.js');
 const { htmlToPlainWithCode, toTelegramHtml } = await import('../src/format.js');
 
 /* ------------------------------------------------------- fake Telegram API */
@@ -129,12 +132,18 @@ const parseHtml = htmlToPlainWithCode;
 /** When set, HTML messages to the manager are rejected like a parse error. */
 let rejectManagerHtml = false;
 
+/** Chats the bot can't write to, like a manager who never pressed Start. */
+const unreachable = new Set();
+
 /** When set, sendPhoto fails the way Telegram does for a URL it can't fetch. */
 let rejectPhotos = false;
 
 bot.api.config.use(async (_prev, method, payload) => {
   calls.push({ method, payload });
   const message_id = nextMessageId++;
+  if (unreachable.has(Number(payload.chat_id))) {
+    return { ok: false, error_code: 403, description: "Forbidden: bot can't initiate conversation with a user" };
+  }
   if (method === 'sendMessage' && rejectManagerHtml && payload.parse_mode === 'HTML' && String(payload.chat_id) === String(MANAGER)) {
     return { ok: false, error_code: 400, description: "Bad Request: can't parse entities" };
   }
@@ -179,6 +188,8 @@ function check(label, condition, detail = '') {
 
 const managerChat = { id: MANAGER, type: 'private' };
 const managerUser = { id: MANAGER, is_bot: false, first_name: 'Менеджер' };
+const managerChat2 = { id: MANAGER_2, type: 'private' };
+const managerUser2 = { id: MANAGER_2, is_bot: false, first_name: '<b>Анна</b>' };
 
 let customerSeq = 100000;
 function newCustomer(fields = {}) {
@@ -187,10 +198,10 @@ function newCustomer(fields = {}) {
 }
 
 /** A manager's reply to a message the bot sent to the manager chat. */
-function managerReplyTo(botMessage, text) {
+function managerReplyTo(botMessage, text, chat = managerChat, user = managerUser) {
   const parsed = parseHtml(botMessage.payload.text);
-  return textUpdate(managerChat, managerUser, text, {
-    reply_to_message: { message_id: 1, date: 0, chat: managerChat, from: { id: BOT_ID, is_bot: true, first_name: 'Garmin' }, ...parsed }
+  return textUpdate(chat, user, text, {
+    reply_to_message: { message_id: 1, date: 0, chat, from: { id: BOT_ID, is_bot: true, first_name: 'Garmin' }, ...parsed }
   });
 }
 
@@ -368,7 +379,9 @@ console.log('\n10. An alert that Telegram refuses as HTML is still delivered and
 console.log('\n11. Leads are stored in the Command Center');
 {
   const leadPosts = () => ccPosts.filter((p) => p.body.event === 'lead');
-  check('every lead so far reached the Command Center', await waitFor(() => leadPosts().length >= 3), String(leadPosts().length));
+  /** Nothing in flight, so the next scripted failure hits the next lead. */
+  const settled = () => waitFor(() => pendingForCommandCenter() === 0);
+  check('every lead so far reached the Command Center', (await settled()) && leadPosts().length >= 3, String(leadPosts().length));
   const first = leadPosts()[0];
   check('posted to /webhooks/garmin-lead/<secret>', first?.path === '/webhooks/garmin-lead/cc-secret', first?.path);
   check('lead carries an id, the chat and the urgency',
@@ -380,7 +393,7 @@ console.log('\n11. Leads are stored in the Command Center');
   const before = leadPosts().length;
   const { chat, user } = newCustomer();
   await send(textUpdate(chat, user, '/manager'));
-  check('a 503 is retried until stored', await waitFor(() => leadPosts().length >= before + 3), String(leadPosts().length - before));
+  check('a 503 is retried until stored', (await settled()) && leadPosts().length >= before + 3, String(leadPosts().length - before));
   const failed = leadPosts().slice(before).find((p) => p.status === 503)?.body.lead_id;
   const tries = leadPosts().filter((p) => p.body.lead_id === failed);
   check('…as the same lead, until it got through', tries.length === 3 && tries.at(-1).status === 200, JSON.stringify(tries.map((t) => t.status)));
@@ -388,8 +401,7 @@ console.log('\n11. Leads are stored in the Command Center');
   ccFailures.push(401);
   const other = newCustomer();
   await send(textUpdate(other.chat, other.user, '/manager'));
-  await waitFor(() => leadPosts().some((p) => p.status === 401));
-  await new Promise((r) => setTimeout(r, 50));
+  await settled();
   const refusedId = leadPosts().find((p) => p.status === 401)?.body.lead_id;
   check('a 401 is not retried', leadPosts().filter((p) => p.body.lead_id === refusedId).length === 1);
 }
@@ -468,7 +480,65 @@ console.log('\n13. Tapping a product inside the Mini App sends its card into the
   check('garbage data is answered safely', !junk.photo && junk.texts.length === 1);
 }
 
+console.log('\n14. Several managers');
+{
+  check('one id still works', JSON.stringify(parseChatIds('8549844118')) === '["8549844118"]');
+  check('a group id works', JSON.stringify(parseChatIds('-1001234567890')) === '["-1001234567890"]');
+  check('a list is split, trimmed and de-duplicated', JSON.stringify(parseChatIds(' 111, 222 ,,111;333 ')) === '["111","222","333"]');
+  check('a typo is dropped, the good ids stay', JSON.stringify(parseChatIds('111, @someone')) === '["111"]');
+
+  const { chat, user } = newCustomer();
+  calls = [];
+  await send(textUpdate(chat, user, '/manager'));
+  const alert2 = sent('sendMessage', MANAGER_2).at(-1);
+  check('every manager gets the alert', toManager().length === 1 && sent('sendMessage', MANAGER_2).length === 1);
+
+  calls = [];
+  await send(managerReplyTo(alert2, 'Добрый день!', managerChat2, managerUser2));
+  check('the second manager can reply to the customer', sent('copyMessage', chat.id).length === 1);
+  const notice = toManager().at(-1)?.payload;
+  check('the other manager is told who replied and what', /&lt;b&gt;Анна/.test(notice?.text ?? '') && /Добрый день!/.test(notice.text), notice?.text);
+  check('…and can continue from that message', notice && extractCustomerId({ from: { id: BOT_ID }, ...parseHtml(notice.text) }, BOT_ID) === String(chat.id));
+  check('the one who replied only gets the confirmation', sent('sendMessage', MANAGER_2).length === 1 && /Отправлено/.test(sent('sendMessage', MANAGER_2)[0].payload.text));
+
+  calls = [];
+  await send(managerReplyTo({ payload: { text: notice?.text ?? '' } }, 'x'.repeat(4096)));
+  check('a maximum-length reply still fits in the notice', (sent('sendMessage', MANAGER_2).at(-1)?.payload.text.length ?? 9999) <= 4096);
+
+  calls = [];
+  await send(mediaUpdate(chat, user, { voice: { file_id: 'v', file_unique_id: 'v', duration: 3 } }));
+  check('customer messages reach both managers', sent('copyMessage', MANAGER).length === 1 && sent('copyMessage', MANAGER_2).length === 1);
+
+  unreachable.add(MANAGER_2);
+  calls = [];
+  await send(textUpdate(chat, user, 'ещё вопрос'));
+  check('one unreachable manager does not end the handoff', toManager().length === 1 && sent('sendMessage', chat.id).length === 0);
+  const other = newCustomer();
+  calls = [];
+  await send(textUpdate(other.chat, other.user, '/manager'));
+  check('one unreachable manager does not lose the lead', /ГОРЯЧИЙ/.test(toManager().at(-1)?.payload.text ?? ''));
+  unreachable.add(MANAGER);
+  calls = [];
+  await send(textUpdate(chat, user, 'кто-нибудь?'));
+  check('with no manager reachable the AI answers again', sent('sendMessage', chat.id).length === 1);
+  unreachable.clear();
+
+  calls = [];
+  await send(managerReplyTo(alert2, 'Я здесь', managerChat2, managerUser2));
+  calls = [];
+  await send(textUpdate(managerChat, managerUser, `/release ${chat.id}`));
+  check('/release works for either manager and tells the other', /AI снова отвечает/.test(sent('sendMessage', MANAGER_2).at(-1)?.payload.text ?? ''));
+
+  calls = [];
+  await send(textUpdate(managerChat2, managerUser2, '/stats'));
+  check('/stats works for the second manager', /Статистика/.test(sent('sendMessage', MANAGER_2).at(-1)?.payload.text ?? ''));
+  calls = [];
+  await send(textUpdate(chat, user, '/stats'));
+  check('/stats stays closed to customers', !calls.some((c) => /Статистика/.test(c.payload?.text ?? '')));
+}
+
 console.log(`\n${failures === 0 ? '✅ all offline checks passed' : `❌ ${failures} offline check(s) failed`}\n`);
+await waitFor(() => pendingForCommandCenter() === 0);
 ai.close();
 cc.close();
 process.exitCode = failures ? 1 : 0;

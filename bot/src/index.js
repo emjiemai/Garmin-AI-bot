@@ -76,19 +76,21 @@ async function reportAiHealth() {
 }
 
 /** A wrong MANAGER_CHAT_ID, or a manager who never pressed Start in the bot,
- *  means every lead alert fails. Say so at boot, not after the first lost lead. */
-async function checkManagerChat() {
-  try {
-    await bot.api.getChat(config.telegram.managerChatId);
-    console.log(`[bot] manager chat ${config.telegram.managerChatId} reachable`);
-  } catch (err) {
-    console.error(
-      `\n${'!'.repeat(72)}\n` +
-        `[bot] MANAGER_CHAT_ID=${config.telegram.managerChatId} is NOT reachable — ${err.message}\n` +
-        `[bot] Lead alerts will fail. The manager must open the bot and press Start\n` +
-        `[bot] (or add it to the group), and MANAGER_CHAT_ID must be that chat's id.\n` +
-        `${'!'.repeat(72)}\n`
-    );
+ *  means lead alerts to that chat fail. Say so at boot, not after the first lost lead. */
+async function checkManagerChats() {
+  for (const chatId of config.telegram.managerChatIds) {
+    try {
+      await bot.api.getChat(chatId);
+      console.log(`[bot] manager chat ${chatId} reachable`);
+    } catch (err) {
+      console.error(
+        `\n${'!'.repeat(72)}\n` +
+          `[bot] manager chat ${chatId} from MANAGER_CHAT_ID is NOT reachable — ${err.message}\n` +
+          `[bot] Lead alerts to it will fail. The manager must open the bot and press Start\n` +
+          `[bot] (or add it to the group), and MANAGER_CHAT_ID must list that chat's id.\n` +
+          `${'!'.repeat(72)}\n`
+      );
+    }
   }
 }
 
@@ -171,7 +173,7 @@ async function main() {
   );
 
   reportAiHealth().catch((err) => console.error('[ai] health check crashed:', err));
-  checkManagerChat();
+  checkManagerChats();
 }
 
 /**

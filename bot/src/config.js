@@ -63,6 +63,21 @@ function webhookSecret(key) {
   return cleaned;
 }
 
+/**
+ * The manager chats: one numeric id, or several separated by commas. A typo in
+ * one must not take the others down with it, so it is dropped with a warning —
+ * but with no usable id at all every lead would be lost, so that is fatal.
+ */
+export function parseChatIds(raw) {
+  const ids = [];
+  for (const id of String(raw).split(/[\s,;]+/).filter(Boolean)) {
+    if (!/^-?\d+$/.test(id)) console.warn(`[config] MANAGER_CHAT_ID: ${JSON.stringify(id)} is not a numeric chat id; ignored`);
+    else if (!ids.includes(id)) ids.push(id);
+  }
+  if (!ids.length) throw new Error('MANAGER_CHAT_ID has no valid numeric chat id');
+  return ids;
+}
+
 export const config = {
   telegram: {
     token: required('BOT_TOKEN'),
@@ -70,7 +85,8 @@ export const config = {
     username: optional('BOT_USERNAME', 'garminofficialuzbot'),
     /** Shared secret Telegram echoes back in X-Telegram-Bot-Api-Secret-Token. */
     webhookSecret: webhookSecret('WEBHOOK_SECRET'),
-    managerChatId: required('MANAGER_CHAT_ID')
+    /** Every chat here gets all leads and may answer customers. */
+    managerChatIds: parseChatIds(required('MANAGER_CHAT_ID'))
   },
 
   /**
