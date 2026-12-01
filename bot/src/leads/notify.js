@@ -10,7 +10,7 @@
  *     it can never be mistaken for "this customer is dying to buy right now"
  *     when the real story is "our bot broke and someone's waiting."
  *
- *  All three go to every chat in MANAGER_CHAT_ID. The alert always carries a direct link to
+ *  All three go to MANAGER_CHAT_ID. The alert always carries a direct link to
  *  the customer's chat so the manager can jump straight in. */
 
 import { config } from '../config.js';
@@ -143,26 +143,14 @@ function buildAlert({
 }
 
 /**
- * Delivers an HTML message to every manager chat. One manager who blocked the
- * bot must not cost the others the lead.
- * @returns {Promise<boolean>} whether at least one manager got it.
- */
-async function sendToManagers(bot, html, htmlWithoutProfileLink, options) {
-  const results = await Promise.all(
-    config.telegram.managerChatIds.map((chatId) => sendToManager(bot, chatId, html, htmlWithoutProfileLink, options))
-  );
-  return results.some(Boolean);
-}
-
-/**
- * Delivers an HTML message to one manager chat, degrading instead of failing:
+ * Delivers an HTML message to the manager chat, degrading instead of failing:
  * a lead must never be lost to a formatting problem. First without the
  * tg://user profile link (the one part that depends on the customer's privacy
  * settings), then as plain text as a last resort — still carrying the ID as a
  * code entity, so the manager can reply to it (see relay.js).
  * @returns {Promise<boolean>} whether anything was delivered.
  */
-async function sendToManager(bot, chatId, html, htmlWithoutProfileLink, options) {
+async function sendToManager(bot, html, htmlWithoutProfileLink, options) {
   const plain = htmlToPlainWithCode(htmlWithoutProfileLink || html);
   const attempts = [
     { text: html, extra: { parse_mode: 'HTML' } },
@@ -174,10 +162,10 @@ async function sendToManager(bot, chatId, html, htmlWithoutProfileLink, options)
 
   for (const [i, attempt] of attempts.entries()) {
     try {
-      await bot.api.sendMessage(chatId, attempt.text, { ...options, ...attempt.extra });
+      await bot.api.sendMessage(config.telegram.managerChatId, attempt.text, { ...options, ...attempt.extra });
       return true;
     } catch (err) {
-      console.error(`[notify] alert to manager ${chatId} attempt ${i + 1}/${attempts.length} failed:`, err.message);
+      console.error(`[notify] manager alert attempt ${i + 1}/${attempts.length} failed:`, err.message);
     }
   }
   return false;
@@ -209,7 +197,7 @@ export async function alertManager(bot, payload) {
   });
 
   // Never throws: a failed alert must not break the customer conversation.
-  const delivered = await sendToManagers(bot, text, buildAlert({ ...payload, product }, { withProfileLink: false }), {
+  const delivered = await sendToManager(bot, text, buildAlert({ ...payload, product }, { withProfileLink: false }), {
     link_preview_options: { is_disabled: true },
     // "next" (warm, follow up whenever) is the only kind quiet enough to
     // silence — a customer stuck on a broken bot is just as time-sensitive
@@ -240,6 +228,6 @@ export async function notifyContactUpdate(bot, { user, session, phone, note }) {
   lines.push('', REPLY_HINT);
 
   const html = lines.join('\n');
-  const delivered = await sendToManagers(bot, html, null, { link_preview_options: { is_disabled: true } });
+  const delivered = await sendToManager(bot, html, null, { link_preview_options: { is_disabled: true } });
   return { delivered };
 }

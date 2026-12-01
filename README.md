@@ -155,8 +155,7 @@ index on redeploy becomes a real problem.
 | `/manager` | Hot alert to a human |
 | `/reset` | Clear conversation history |
 | `/help` | Command list |
-| `/stats` | Lead counters — only responds in a manager chat |
-| `/release` | Give a customer back to the AI — only responds in a manager chat |
+| `/stats` | Lead counters — only responds in the manager chat |
 
 ## Local development
 
@@ -197,7 +196,7 @@ npx serve web -l 5177
 2. Render Dashboard → **New → Blueprint** → pick this repo. It reads
    `render.yaml`.
 3. Render prompts for the secrets marked `sync: false`:
-   `BOT_TOKEN`, `MANAGER_CHAT_ID` and `AI_API_KEY` (from [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys)).
+   `BOT_TOKEN` and `AI_API_KEY` (from [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys)).
    `WEBHOOK_SECRET` is generated automatically.
 4. Deploy. On boot the app registers its own Telegram webhook using
    `RENDER_EXTERNAL_URL` — no manual `setWebhook` call needed.
@@ -219,7 +218,6 @@ The ones worth knowing:
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `MANAGER_CHAT_ID` | — | Who gets leads and may answer customers. Several managers: comma-separated ids; each must press Start in the bot |
 | `AI_MODEL` | `google/gemini-3.8-flash` | Any [OpenRouter model id](https://openrouter.ai/models) |
 | `AI_BASE_URL` | `https://openrouter.ai/api/v1` | Any OpenAI-compatible provider — e.g. `https://api.deepseek.com` with `deepseek-v4-flash`. Switching providers is these two vars plus the key, no code change |
 | `AI_TEMPERATURE` | `0.4` | Lower is more literal about prices and specs |
@@ -234,7 +232,7 @@ edit when the sales script changes.
 ## Known limits
 
 - Conversation state is in memory. A redeploy resets every open conversation.
-- The bot only works in private chats (plus the manager chats and the catalog
+- The bot only works in private chats (plus the manager chat and the catalog
   channel); it ignores groups it is added to.
 - The catalog snapshot is generated at build time; a price change on the website
   needs a rebuild and redeploy of the bot.
