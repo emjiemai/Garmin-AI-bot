@@ -9,6 +9,7 @@ import { config } from '../config.js';
 import { buildSystemPrompt } from './prompt.js';
 import { TOOL_SCHEMAS, executeTool } from './tools.js';
 import { trimHistory } from '../session.js';
+import { errorForLog } from '../errors.js';
 
 const client = new OpenAI({
   apiKey: config.ai.apiKey,
@@ -69,7 +70,8 @@ function parseArgs(raw) {
   try {
     return JSON.parse(raw);
   } catch {
-    console.warn('[agent] unparseable tool arguments:', raw?.slice?.(0, 200));
+    // Not the arguments themselves — they hold the customer's name and phone.
+    console.warn(`[agent] unparseable tool arguments (${raw.length} chars)`);
     return {};
   }
 }
@@ -143,7 +145,7 @@ export async function respond({ bot, session, user, userText }) {
           { bot, session, user }
         );
       } catch (err) {
-        console.error(`[agent] tool ${name} threw:`, err);
+        console.error(`[agent] tool ${name} threw:`, errorForLog(err));
         result = { error: 'tool_failed', note: 'Инструмент недоступен. Ответь клиенту без этих данных.' };
       }
 

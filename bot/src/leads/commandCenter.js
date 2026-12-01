@@ -89,13 +89,15 @@ async function deliver(event) {
       });
       if (res.ok) return 'delivered';
       if (res.status < 500 && res.status !== 429) {
-        // Never print the URL: it contains the secret.
-        console.error(`[command-center] lead refused (HTTP ${res.status}): ${(await res.text()).slice(0, 200)}`);
+        // Never print the URL (it contains the secret) or the response body
+        // (a validation error echoes the lead back, phone number included).
+        console.error(`[command-center] lead refused (HTTP ${res.status})`);
         return 'dropped';
       }
       console.warn(`[command-center] HTTP ${res.status}, attempt ${attempt}/3`);
     } catch (err) {
-      console.warn(`[command-center] ${err.name}: ${err.message}, attempt ${attempt}/3`);
+      // The message of a bad-URL error quotes the URL, so only its code.
+      console.warn(`[command-center] ${err.name} ${err.cause?.code ?? err.code ?? ''}, attempt ${attempt}/3`);
     }
     if (attempt < 3) await new Promise((r) => setTimeout(r, retryMs * attempt));
   }

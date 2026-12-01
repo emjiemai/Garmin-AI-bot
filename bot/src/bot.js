@@ -13,11 +13,14 @@ import { commandCenterEnabled, pendingForCommandCenter } from './leads/commandCe
 import { indexChannelPost, channelCatalogSize } from './channelCatalog.js';
 import { sendProductCard } from './media.js';
 import { normalizePhone } from './phone.js';
+import { errorForLog } from './errors.js';
 import {
   beginHandoff,
   endHandoff,
   extractCustomerId,
+  formatManagerReply,
   inHandoff,
+  notifyOtherManagers,
   parseCustomerId,
   relayToManager
 } from './relay.js';
@@ -130,7 +133,7 @@ function isButton(text, key) {
 }
 
 function isManager(ctx) {
-  return String(ctx.chat?.id) === String(config.telegram.managerChatId);
+  return config.telegram.managerChatIds.includes(String(ctx.chat?.id));
 }
 
 /** Matches a chat against CHANNEL_CATALOG_ID, by numeric id or @username
@@ -158,7 +161,7 @@ function startTyping(ctx) {
  * The bot serves customers one-to-one. Anyone can add a bot to a group, and
  * there every mention or reply would be answered by the AI on our bill, with
  * the whole group treated as one "customer". Only private chats, the manager
- * chat and the catalog channel get through.
+ * chats and the catalog channel get through.
  */
 bot.use(async (ctx, next) => {
   if (ctx.channelPost || ctx.editedChannelPost) return next();
@@ -339,7 +342,9 @@ bot.command('release', async (ctx) => {
   }
 
   endHandoff(getSession(chatId));
-  await ctx.reply(`✅ AI снова отвечает клиенту <code>${escapeHtml(chatId)}</code>.`, { parse_mode: 'HTML' });
+  const released = `✅ AI снова отвечает клиенту <code>${escapeHtml(chatId)}</code>.`;
+  await ctx.reply(released, { parse_mode: 'HTML' });
+  await notifyOtherManagers(bot, ctx.chat.id, released);
 });
 
 /* ------------------------------------------------------------------- relay */
@@ -391,6 +396,13 @@ bot.on('message', async (ctx, next) => {
       ? '✅ Отправлено. AI больше не отвечает этому клиенту — вы ведёте диалог. ' +
           'Его ответы будут приходить сюда. /release — вернуть AI.'
       : '✅ Отправлено.'
+  );
+  // Only the takeover buzzes the others; the rest of the exchange stays quiet.
+  await notifyOtherManagers(
+    bot,
+    ctx.chat.id,
+    formatManagerReply({ manager: ctx.from, customerId, message: ctx.message }),
+    { disable_notification: !first }
   );
 });
 
@@ -733,5 +745,5 @@ bot.on(
 );
 
 bot.catch((err) => {
-  console.error('[bot] unhandled error:', err.error ?? err);
+  console.error('[bot] unhandled error:', errorForLog(err.error ?? err));
 });

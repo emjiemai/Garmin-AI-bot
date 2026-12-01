@@ -41,6 +41,10 @@ const HANDOFF_MS = 8 * 60 * 60 * 1000;
  * must be one the bot itself sent, so a look-alike posted by someone else in a
  * manager group routes nowhere.
  *
+ * Captions are never read. Our own messages are always text, while a copied
+ * photo or file keeps the formatting its sender gave the caption — including a
+ * `code` entity, which would let a customer name any chat they like.
+ *
  * @param {object|undefined} message The message the manager replied to.
  * @param {number} [botId] Our own user id; when given, only our messages count.
  * @returns {string|null}
@@ -49,8 +53,8 @@ export function extractCustomerId(message, botId) {
   if (!message) return null;
   if (botId && message.from?.id !== botId) return null;
 
-  const text = message.text ?? message.caption ?? '';
-  const entities = message.entities ?? message.caption_entities ?? [];
+  const text = message.text ?? '';
+  const entities = message.entities ?? [];
 
   for (const e of entities) {
     if (e.type !== 'code') continue;
@@ -60,6 +64,11 @@ export function extractCustomerId(message, botId) {
     if (CUSTOMER_ID_RE.test(value)) return value;
   }
   return null;
+}
+
+/** A chat anyone on Telegram can open and read — never a place for leads. */
+export function isPublicChat(chat) {
+  return chat.type !== 'private' && Boolean(chat.username || chat.active_usernames?.length);
 }
 
 /** Validates a chat id typed by the manager (e.g. `/release 123456789`). */
@@ -118,31 +127,73 @@ export function describeMedia(message) {
   return 'сообщение';
 }
 
+/** Leaves room for our own lines around a quoted reply inside Telegram's 4096. */
+const MAX_QUOTED_REPLY = 3500;
+
 /**
- * Carries a customer's message to the manager chat. Text is re-rendered with
+ * Tells the other managers what one of them did, so two people don't answer the
+ * same customer. Best effort: the customer already has their answer by now.
+ *
+ * @param {import('grammy').Bot} bot
+ * @param {string|number} fromChatId The manager chat that acted.
+ */
+export async function notifyOtherManagers(bot, fromChatId, html, options = {}) {
+  const others = config.telegram.managerChatIds.filter((id) => id !== String(fromChatId));
+  await Promise.all(
+    others.map((id) =>
+      bot.api
+        .sendMessage(id, html, { parse_mode: 'HTML', link_preview_options: { is_disabled: true }, ...options })
+        .catch((err) => console.error(`[relay] notice to manager ${id} failed:`, err.message))
+    )
+  );
+}
+
+/** A manager's reply to a customer, as the other managers see it. Carries the
+ *  same ID marker, so any of them can pick the conversation up from here. */
+export function formatManagerReply({ manager, customerId, message }) {
+  const name = [manager?.first_name, manager?.last_name].filter(Boolean).join(' ') || 'Менеджер';
+  const text = message.text ?? `[${describeMedia(message)}]${message.caption ? `\n${message.caption}` : ''}`;
+  const quoted = text.length > MAX_QUOTED_REPLY ? `${text.slice(0, MAX_QUOTED_REPLY)}…` : text;
+  return (
+    `↪️ <b>${escapeHtml(name)}</b> отвечает клиенту  •  ID: <code>${escapeHtml(customerId)}</code>\n\n` +
+    `${escapeHtml(quoted)}`
+  );
+}
+
+/**
+ * Carries a customer's message to every manager chat. Text is re-rendered with
  * the ID marker; anything else (photo, voice, location…) goes as a header with
  * the ID, followed by a copy of the original threaded under it, so the manager
  * replies to the header and the routing still works.
  *
  * @param {import('grammy').Bot} bot
- * @returns {Promise<void>} Throws if the manager chat could not be reached.
+ * @returns {Promise<void>} Throws only if no manager chat could be reached.
  */
 export async function relayToManager(bot, { user, session, message, text, note }) {
-  const managerChatId = config.telegram.managerChatId;
+  const { managerChatIds } = config.telegram;
   const isText = text !== undefined || typeof message?.text === 'string';
   const body = isText
     ? (text ?? message.text)
     : `[${describeMedia(message)}]${message.caption ? `\n${message.caption}` : ''}`;
 
-  const header = await bot.api.sendMessage(
-    managerChatId,
-    formatForManager({ user, session, text: body, note }),
-    { parse_mode: 'HTML', link_preview_options: { is_disabled: true } }
-  );
+  const html = formatForManager({ user, session, text: body, note });
 
-  if (!isText && message) {
-    await bot.api.copyMessage(managerChatId, message.chat.id, message.message_id, {
-      reply_parameters: { message_id: header.message_id, allow_sending_without_reply: true }
+  const relayTo = async (managerChatId) => {
+    const header = await bot.api.sendMessage(managerChatId, html, {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true }
     });
+
+    if (!isText && message) {
+      await bot.api.copyMessage(managerChatId, message.chat.id, message.message_id, {
+        reply_parameters: { message_id: header.message_id, allow_sending_without_reply: true }
+      });
+    }
+  };
+
+  const results = await Promise.allSettled(managerChatIds.map(relayTo));
+  if (results.every((r) => r.status === 'rejected')) throw results[0].reason;
+  for (const [i, r] of results.entries()) {
+    if (r.status === 'rejected') console.error(`[relay] delivery to manager ${managerChatIds[i]} failed:`, r.reason.message);
   }
 }

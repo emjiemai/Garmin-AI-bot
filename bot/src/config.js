@@ -1,3 +1,5 @@
+import { createHmac } from 'node:crypto';
+
 /** Central env configuration. Fails fast on missing secrets so Render surfaces
  *  the problem in the deploy log rather than at the first customer message. */
 
@@ -46,21 +48,37 @@ function bool(key, fallback) {
  * '+', '/' and '=' — setWebhook rejects it outright. Fold the value into
  * base64url so any generated secret works without hand-editing the dashboard.
  * The entropy is unchanged; this is a re-encoding, not a truncation.
+ *
+ * Without a secret, anyone who learned the webhook path could post an update
+ * "from" a manager's chat and act as them, so a missing one is derived from the
+ * bot token rather than leaving the check off.
  */
-function webhookSecret(key) {
-  const raw = optional(key, '');
-  if (!raw) return '';
-
-  const cleaned = raw
+export function webhookSecret(key, token) {
+  const cleaned = optional(key, '')
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/[^A-Za-z0-9_-]/g, '')
     .slice(0, 256);
 
-  if (!cleaned) {
-    console.warn(`[config] ${key} had no usable characters; webhook secret disabled`);
+  if (cleaned) return cleaned;
+  console.warn(`[config] ${key} is not set; using one derived from the bot token`);
+  return createHmac('sha256', token).update('garmin-bot-webhook-secret').digest('base64url');
+}
+
+/**
+ * The manager chats: one numeric id, or several separated by commas. A typo in
+ * one must not take the others down with it, so it is dropped with a warning —
+ * but with no usable id at all every lead would be lost, so that is fatal.
+ */
+export function parseChatIds(raw) {
+  const ids = [];
+  for (const [i, id] of String(raw).split(/[\s,;]+/).filter(Boolean).entries()) {
+    // Never print the value: it may be a secret pasted into the wrong field.
+    if (!/^-?\d+$/.test(id)) console.warn(`[config] MANAGER_CHAT_ID: entry ${i + 1} is not a numeric chat id; ignored`);
+    else if (!ids.includes(id)) ids.push(id);
   }
-  return cleaned;
+  if (!ids.length) throw new Error('MANAGER_CHAT_ID has no valid numeric chat id');
+  return ids;
 }
 
 export const config = {
@@ -69,8 +87,9 @@ export const config = {
     /** Public username, used to build the t.me deep links the web app points at. */
     username: optional('BOT_USERNAME', 'garminofficialuzbot'),
     /** Shared secret Telegram echoes back in X-Telegram-Bot-Api-Secret-Token. */
-    webhookSecret: webhookSecret('WEBHOOK_SECRET'),
-    managerChatId: required('MANAGER_CHAT_ID')
+    webhookSecret: webhookSecret('WEBHOOK_SECRET', required('BOT_TOKEN')),
+    /** Every chat here gets all leads and may answer customers. */
+    managerChatIds: parseChatIds(required('MANAGER_CHAT_ID'))
   },
 
   /**
