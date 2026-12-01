@@ -96,16 +96,17 @@ services:
 
       # --- AI ------------------------------------------------------------------
       # Currently OpenRouter (key: https://openrouter.ai/settings/keys) running
-      # Gemini 3.8 Flash. Any OpenAI-compatible provider works: set AI_BASE_URL +
+      # DeepSeek. Any OpenAI-compatible provider works: set AI_BASE_URL +
       # AI_MODEL and put that provider's key in AI_API_KEY — no code change
       # needed. For DeepSeek it's https://api.deepseek.com + deepseek-v4-flash.
       - key: AI_API_KEY
         sync: false
       - key: AI_BASE_URL
         value: https://openrouter.ai/api/v1
-      # Any id from https://openrouter.ai/models
+      # Any id from https://openrouter.ai/models the account's data policy allows.
+      # Set in the dashboard, so a Blueprint sync never switches the model back.
       - key: AI_MODEL
-        value: google/gemini-3.8-flash
+        sync: false
       - key: AI_TEMPERATURE
         value: "0.4"
       - key: AI_MAX_TOKENS

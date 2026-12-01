@@ -261,6 +261,7 @@ for (const s of aiProblem ? [] : SCENARIOS) {
     console.log(`  < ${text.replace(/\n/g, '\n    ')}`);
 
     check('replied', text.length > 10);
+    check('short enough for a messenger', text.length <= 400, `${text.length} characters`);
     if (s.expectTool) check('used a tool', toolsUsed.length > 0);
     if (s.expectAlert) {
       check('alerted manager', alerts.length > before);
